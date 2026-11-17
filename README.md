@@ -181,6 +181,13 @@ horizontal scrolling is ignored. Wheel navigation is disabled while typing text.
 ./build/sdl-pdf-viewer --render page.ppm --page 2 file.pdf
 ```
 
+On closing the viewer, the last PDF's absolute path and current page are saved
+in SDL's per-user settings directory on Windows, macOS and Linux. Opening that
+same PDF again resumes the saved page; a different PDF starts at page 1. Only
+the last PDF is remembered. If its saved page no longer exists, it starts at
+page 1. An explicit `--page` overrides resuming. `--check` and `--render` do not
+read or change the saved position.
+
 `--page` is 1-based. `--check` validates the whole document without initializing
 SDL video. `--render` likewise works without a display and exports a 1600×1000
 PPM image of the chosen page. Text outlines, filled shapes, strokes and path

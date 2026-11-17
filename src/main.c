@@ -1,4 +1,7 @@
 /* Application code is ISO C11; SDL's platform backends are external. */
+#if !defined(_WIN32) && !defined(_XOPEN_SOURCE)
+#define _XOPEN_SOURCE 700 /* realpath on macOS and other POSIX platforms. */
+#endif
 #include "pdf.h"
 #include "brush.h"
 #include "text.h"
@@ -24,6 +27,71 @@
 /* Every neighbor, plus any page a worker was still rendering when it fell out of
  * range, plus the page being shown. */
 #define CACHE_SLOTS (2 * CACHE_RADIUS + CACHE_WORKERS + 1)
+
+/* Keep just the last presentation, across processes, without modifying the PDF. */
+static char *resume_document_path(const char *path) {
+#ifdef _WIN32
+    wchar_t *wide = (wchar_t *)SDL_iconv_string("WCHAR_T", "UTF-8", path, strlen(path) + 1);
+    if (!wide)
+        return NULL;
+    wchar_t *absolute = _wfullpath(NULL, wide, 0);
+    SDL_free(wide);
+    if (!absolute)
+        return NULL;
+    char *result = SDL_iconv_wchar_utf8(absolute);
+#else
+    char *absolute = realpath(path, NULL);
+    char *result = absolute ? SDL_strdup(absolute) : NULL;
+#endif
+    free(absolute);
+    return result;
+}
+static char *resume_settings_path(void) {
+    char *directory = SDL_GetPrefPath(NULL, "sdl-pdf-viewer");
+    if (!directory)
+        return NULL;
+    char *path = NULL;
+    SDL_asprintf(&path, "%slast-presentation", directory);
+    SDL_free(directory);
+    return path;
+}
+static int resume_load(const char *settings, const char *document, int page_count) {
+    if (!settings || !document)
+        return 0;
+    size_t size = 0;
+    char *data = SDL_LoadFile(settings, &size);
+    if (!data)
+        return 0;
+    char *end;
+    long page = strtol(data, &end, 10);
+    int result = 0;
+    if (end != data && *end == '\n' && page >= 0 && page < page_count &&
+        size == (size_t)(end + 1 - data) + strlen(document)) {
+#ifdef _WIN32
+        bool same = SDL_strcasecmp(end + 1, document) == 0;
+#else
+        bool same = strcmp(end + 1, document) == 0;
+#endif
+        if (same)
+            result = (int)page;
+    }
+    SDL_free(data);
+    return result;
+}
+static bool resume_save(const char *settings, const char *document, int page) {
+    if (!settings || !document || page < 0)
+        return false;
+    char *data = NULL, *temporary = NULL;
+    int size = SDL_asprintf(&data, "%d\n%s", page, document);
+    SDL_asprintf(&temporary, "%s.tmp", settings);
+    bool ok = size >= 0 && temporary && SDL_SaveFile(temporary, data, (size_t)size) &&
+              SDL_RenamePath(temporary, settings);
+    if (!ok && temporary)
+        SDL_RemovePath(temporary);
+    SDL_free(temporary);
+    SDL_free(data);
+    return ok;
+}
 
 typedef struct {
     const PdfAnimation *info;
@@ -1211,7 +1279,7 @@ done:
 }
 #ifndef SDL_PDF_VIEWER_NO_MAIN
 int main(int argc, char **argv) {
-    bool windowed = false, check = false;
+    bool windowed = false, check = false, page_explicit = false;
     const char *path = NULL, *output = NULL, *font_path = NULL;
     int render_page = 0;
     double fps_override = 0;
@@ -1240,6 +1308,7 @@ int main(int argc, char **argv) {
                 return 2;
             }
             render_page = (int)n - 1;
+            page_explicit = true;
         } else if (!path && strncmp(argv[i], "--", 2))
             path = argv[i];
         else {
@@ -1304,9 +1373,14 @@ int main(int argc, char **argv) {
     a.running = true;
     a.refresh = true;
     a.page = render_page;
+    char *settings = NULL, *document = NULL;
     int result = 1;
     if (!SDL_Init(SDL_INIT_VIDEO))
         goto done;
+    settings = resume_settings_path();
+    document = resume_document_path(path);
+    if (!page_explicit)
+        a.page = resume_load(settings, document, pdf_page_count(pdf));
     a.window = SDL_CreateWindow("SDL PDF Viewer", 1280, 800,
                                 SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE |
                                     SDL_WINDOW_BORDERLESS);
@@ -1355,6 +1429,10 @@ int main(int argc, char **argv) {
     }
     result = 0;
 done:
+    if (!result && a.have_page && !resume_save(settings, document, a.page))
+        SDL_Log("Cannot save last presentation page: %s", SDL_GetError());
+    SDL_free(document);
+    SDL_free(settings);
     if (result) {
         fprintf(stderr, "SDL: %s\n", SDL_GetError());
         if (a.window)

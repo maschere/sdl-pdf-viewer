@@ -90,6 +90,50 @@ static void check_box(const App *a) {
     }
     CHECK(a->ink_canvas.pixels[at(a, 130, 100) + 3] == 0); /* Only an outline. */
 }
+static void check_resume(const char *fixtures) {
+    const char *settings = "test-app-last-presentation";
+    char file[2048];
+    snprintf(file, sizeof(file), "%s/demo.pdf", fixtures);
+    char *document = resume_document_path(file);
+    CHECK(document);
+    snprintf(file, sizeof(file), "%s/../fixtures/./demo.pdf", fixtures);
+    char *alias = resume_document_path(file);
+    CHECK(alias && !strcmp(alias, document));
+    snprintf(file, sizeof(file), "%s/graphics.pdf", fixtures);
+    char *other = resume_document_path(file);
+    CHECK(other && strcmp(other, document));
+    SDL_RemovePath(settings);
+    CHECK(resume_load(settings, document, 2) == 0);
+    CHECK(resume_save(settings, document, 1));
+    CHECK(resume_load(settings, alias, 2) == 1);
+    /* A shortened PDF cannot resume beyond its new end. */
+    CHECK(resume_load(settings, document, 1) == 0);
+    CHECK(resume_load(settings, other, 2) == 0);
+    CHECK(resume_save(settings, other, 1));
+    CHECK(resume_load(settings, other, 2) == 1);
+    CHECK(resume_load(settings, document, 2) == 0); /* Only the last PDF is remembered. */
+    CHECK(resume_save(settings, document, 0));
+    CHECK(resume_load(settings, document, 2) == 0);
+#ifdef _WIN32
+    char *upper = SDL_strdup(document);
+    CHECK(upper);
+    SDL_strupr(upper);
+    CHECK(resume_save(settings, document, 1));
+    CHECK(resume_load(settings, upper, 2) == 1);
+    SDL_free(upper);
+#endif
+    const char *invalid[] = {"", "broken", "-1\n", "99999999999999999999999999\n", "1\n"};
+    for (size_t i = 0; i < SDL_arraysize(invalid); i++) {
+        CHECK(SDL_SaveFile(settings, invalid[i], strlen(invalid[i])));
+        CHECK(resume_load(settings, document, 2) == 0);
+    }
+    CHECK(resume_load(NULL, document, 2) == 0);
+    CHECK(!resume_save(NULL, document, 1));
+    CHECK(SDL_RemovePath(settings));
+    SDL_free(other);
+    SDL_free(alias);
+    SDL_free(document);
+}
 int main(int argc, char **argv) {
     CHECK(argc == 2 || argc == 3);
     char file[2048], error[256];
@@ -98,6 +142,7 @@ int main(int argc, char **argv) {
     a.pdf = pdf_open(file, error, sizeof(error));
     CHECK(a.pdf);
     CHECK(SDL_Init(SDL_INIT_VIDEO));
+    check_resume(argv[1]);
     a.window = SDL_CreateWindow("SDL PDF Viewer tests", 400, 300, SDL_WINDOW_HIDDEN);
     CHECK(a.window);
     a.renderer = SDL_CreateRenderer(a.window, "software");
