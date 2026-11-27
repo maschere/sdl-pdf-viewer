@@ -471,6 +471,32 @@ int main(int argc, char **argv) {
     press(&a, SDLK_RETURN, SDL_KMOD_LSHIFT);
     type(&a, "H");
     CHECK(!strcmp(a.text, "H\nH") && a.text_texture && present(&a));
+    /* Left / Right move the cursor by whole UTF-8 sequences, within the text;
+     * typing, Backspace and Delete act at the cursor. */
+    float end_y = a.caret.y;
+    CHECK(a.text_cursor == 3);
+    press(&a, SDLK_LEFT, 0);
+    press(&a, SDLK_LEFT, 0);
+    CHECK(a.text_cursor == 1 && a.caret.y < end_y && a.caret.x > o.x);
+    CHECK(a.page == 0 && !a.refresh && a.typing);
+    type(&a, "\xc3\xa9");
+    CHECK(!strcmp(a.text, "H\xc3\xa9\nH") && a.text_cursor == 3);
+    press(&a, SDLK_LEFT, 0);
+    CHECK(a.text_cursor == 1);
+    press(&a, SDLK_DELETE, 0);
+    CHECK(!strcmp(a.text, "H\nH") && a.text_cursor == 1);
+    press(&a, SDLK_LEFT, 0);
+    press(&a, SDLK_LEFT, 0);
+    press(&a, SDLK_BACKSPACE, 0);
+    CHECK(a.text_cursor == 0 && a.caret.x == o.x && !strcmp(a.text, "H\nH"));
+    type(&a, "x");
+    CHECK(!strcmp(a.text, "xH\nH") && a.text_cursor == 1);
+    press(&a, SDLK_BACKSPACE, 0);
+    for (int i = 0; i < 5; i++)
+        press(&a, SDLK_RIGHT, 0);
+    press(&a, SDLK_DELETE, 0);
+    CHECK(!strcmp(a.text, "H\nH") && a.text_cursor == 3 && a.caret.y == end_y);
+    CHECK(a.page == 0 && !a.refresh && present(&a));
     /* The fixture's H square spans 0.1..0.6 em right of the origin and its
      * 0.7 em cap height above the baseline; sample near its center. */
     size_t cx = (size_t)(o.x + round(a.text_size * .35)), cy = (size_t)(o.y - round(a.text_size * .35));
@@ -529,6 +555,17 @@ int main(int argc, char **argv) {
     CHECK(event(&a, &key));
     CHECK(a.page == 0);
     CHECK(rebuild(&a));
+    /* Shift+arrows jump 10 pages, stopping at the first / last page. */
+    press(&a, SDLK_RIGHT, SDL_KMOD_LSHIFT);
+    CHECK(a.page == 1 && a.direction == 1);
+    CHECK(rebuild(&a));
+    press(&a, SDLK_DOWN, SDL_KMOD_RSHIFT);
+    CHECK(a.page == 1 && !a.refresh);
+    press(&a, SDLK_UP, SDL_KMOD_LSHIFT);
+    CHECK(a.page == 0 && a.direction == -1);
+    CHECK(rebuild(&a));
+    press(&a, SDLK_LEFT, SDL_KMOD_RSHIFT);
+    CHECK(a.page == 0 && !a.refresh);
     /* Vertical wheel events move one page, including fractional/fast input;
      * horizontal input and attempts to pass either end do nothing. */
     wheel(&a, 0, 1, SDL_MOUSEWHEEL_NORMAL);

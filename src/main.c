@@ -148,7 +148,7 @@ typedef struct App {
     TextFont *font;
     bool font_failed, typing, swallow_t;
     char text[4096];
-    size_t text_len;
+    size_t text_len, text_cursor; /* Byte offsets; the cursor is on a UTF-8 boundary. */
     Point text_origin;
     SDL_Texture *text_texture;
     SDL_FRect text_rect, caret;
@@ -275,7 +275,7 @@ static void text_stop(App *a) {
     if (a->typing)
         SDL_StopTextInput(a->window);
     a->typing = a->swallow_t = false;
-    a->text_len = 0;
+    a->text_len = a->text_cursor = 0;
     a->text[0] = 0;
     SDL_DestroyTexture(a->text_texture);
     a->text_texture = NULL;
@@ -290,7 +290,14 @@ static bool text_preview(App *a) {
     a->dirty = true;
     Path path = {0};
     Point caret;
-    if (!text_path(a->font, a->text, a->text_size, a->text_origin, &path, &caret)) {
+    /* The caret sits after the text before the cursor. */
+    Path before = {0};
+    char after = a->text[a->text_cursor];
+    a->text[a->text_cursor] = 0;
+    bool laid_out = text_path(a->font, a->text, a->text_size, a->text_origin, &before, &caret);
+    a->text[a->text_cursor] = after;
+    path_free(&before);
+    if (!laid_out || !text_path(a->font, a->text, a->text_size, a->text_origin, &path, NULL)) {
         path_free(&path);
         return SDL_SetError("Cannot lay out text");
     }
@@ -354,7 +361,7 @@ static bool text_start(App *a) {
     /* Center the first line's capitals vertically on the pointer. */
     TextMetrics m = text_metrics(a->font, a->text_size);
     a->text_origin = (Point){round(p.x), round(p.y + m.cap_height * .5)};
-    a->text_len = 0;
+    a->text_len = a->text_cursor = 0;
     a->text[0] = 0;
     a->typing = true;
     a->swallow_t = true; /* The T key's own character may still follow. */
@@ -382,22 +389,42 @@ static bool text_commit(App *a) {
     text_stop(a);
     return ok;
 }
+/* Removes the bytes [from, to) and leaves the cursor at `from`. */
+static void text_erase(App *a, size_t from, size_t to) {
+    memmove(a->text + from, a->text + to, a->text_len - to + 1);
+    a->text_len -= to - from;
+    a->text_cursor = from;
+}
+/* Byte offset of the UTF-8 sequence boundary before / after `at`. */
+static size_t text_prev(const App *a, size_t at) {
+    while (at && ((unsigned char)a->text[--at] & 0xc0) == 0x80)
+        ;
+    return at;
+}
+static size_t text_next(const App *a, size_t at) {
+    while (at < a->text_len && ((unsigned char)a->text[++at] & 0xc0) == 0x80)
+        ;
+    return at;
+}
 static bool text_insert(App *a, const char *s) {
-    size_t old = a->text_len;
-    if (old + strlen(s) >= sizeof(a->text))
-        return true;
-    for (; *s; s++) {
+    char add[sizeof(a->text)];
+    size_t n = 0, at = a->text_cursor;
+    for (; *s && n < sizeof(add); s++) {
         unsigned char ch = (unsigned char)*s;
         if ((ch >= 0x20 && ch != 0x7f) || ch == '\n')
-            a->text[a->text_len++] = (char)ch;
+            add[n++] = (char)ch;
     }
-    a->text[a->text_len] = 0;
+    if (!n || a->text_len + n >= sizeof(a->text))
+        return true;
+    memmove(a->text + at + n, a->text + at, a->text_len - at + 1);
+    memcpy(a->text + at, add, n);
+    a->text_len += n;
+    a->text_cursor = at + n;
     if (text_preview(a))
         return true;
     /* Text too long to lay out: drop this input but keep typing. */
     SDL_Log("Text input ignored: %s", SDL_GetError());
-    a->text_len = old;
-    a->text[old] = 0;
+    text_erase(a, at, at + n);
     return text_preview(a);
 }
 static bool text_key(App *a, const SDL_KeyboardEvent *k) {
@@ -414,13 +441,25 @@ static bool text_key(App *a, const SDL_KeyboardEvent *k) {
         return k->repeat || text_commit(a);
     case SDLK_DOWN: /* Finishes the text; it does not change the page. */
         return k->repeat || text_commit(a);
-    case SDLK_BACKSPACE:
-        if (!a->text_len)
+    case SDLK_BACKSPACE: /* Removes one whole UTF-8 sequence before the cursor. */
+        if (!a->text_cursor)
             return true;
-        do /* Remove one whole UTF-8 sequence. */
-            a->text_len--;
-        while (a->text_len && ((unsigned char)a->text[a->text_len] & 0xc0) == 0x80);
-        a->text[a->text_len] = 0;
+        text_erase(a, text_prev(a, a->text_cursor), a->text_cursor);
+        return text_preview(a);
+    case SDLK_DELETE: /* Removes one whole UTF-8 sequence after the cursor. */
+        if (a->text_cursor == a->text_len)
+            return true;
+        text_erase(a, a->text_cursor, text_next(a, a->text_cursor));
+        return text_preview(a);
+    case SDLK_LEFT:
+        if (!a->text_cursor)
+            return true;
+        a->text_cursor = text_prev(a, a->text_cursor);
+        return text_preview(a);
+    case SDLK_RIGHT:
+        if (a->text_cursor == a->text_len)
+            return true;
+        a->text_cursor = text_next(a, a->text_cursor);
         return text_preview(a);
     default:
         return true; /* Other keys only type text, never navigate. */
@@ -1041,6 +1080,11 @@ static void change_page(App *a, int page) {
     SDL_CaptureMouse(false);
     SDL_SetCursor(a->arrow);
 }
+/* The page `delta` pages away, stopping at the first or last page. */
+static int page_step(const App *a, int delta) {
+    int last = pdf_page_count(a->pdf) - 1, page = a->page + delta;
+    return page < 0 ? 0 : page > last ? last : page;
+}
 static bool event(App *a, SDL_Event *e) {
     if (a->cache_event && e->type == a->cache_event) {
         cache_upload_one(a);
@@ -1106,13 +1150,17 @@ static bool event(App *a, SDL_Event *e) {
             break;
         case SDLK_RIGHT:
         case SDLK_DOWN:
+            change_page(a, page_step(a, e->key.mod & SDL_KMOD_SHIFT ? 10 : 1));
+            break;
+        case SDLK_LEFT:
+        case SDLK_UP:
+            change_page(a, page_step(a, e->key.mod & SDL_KMOD_SHIFT ? -10 : -1));
+            break;
         case SDLK_PAGEDOWN:
         case SDLK_SPACE:
         case SDLK_N:
             change_page(a, a->page + 1);
             break;
-        case SDLK_LEFT:
-        case SDLK_UP:
         case SDLK_PAGEUP:
         case SDLK_BACKSPACE:
         case SDLK_P:

@@ -108,6 +108,7 @@ locally and pass `-DFETCHCONTENT_SOURCE_DIR_SDL3=/absolute/path/to/SDL3-3.4.20`.
 | --- | --- |
 | Next page | Right, Down, Page Down, Space, N, mouse wheel down |
 | Previous page | Left, Up, Page Up, Backspace, P, mouse wheel up |
+| Jump 10 pages forward / back | Shift+Right or Shift+Down / Shift+Left or Shift+Up |
 | First / last page | Home / End |
 | Draw smooth red ink | Hold left or right mouse button and drag |
 | Draw an ember arrow | A to start at the pointer; move the mouse; A or left-click to finish |
@@ -117,6 +118,7 @@ locally and pass `-DFETCHCONTENT_SOURCE_DIR_SDL3=/absolute/path/to/SDL3-3.4.20`.
 | Follow a PDF link | Left-click without dragging |
 | Play / pause an animation | Click its small bottom-center icon |
 | Type dark blue text at the pointer | T, then type; Shift+Enter for a new line |
+| Move the text cursor | Left / Right |
 | Finish / cancel text | Enter, Down or a click / Escape |
 | Toggle fullscreen | F |
 | Quit | Escape or Q |
@@ -150,7 +152,9 @@ Press T to type text at the mouse pointer: the first line's capitals are
 centered vertically on the pointer. Text is dark blue and presentation-sized:
 its em size is 7% of the output height (the full screen height in fullscreen),
 independent of resolution and display scaling. While typing, every key enters
-text instead of acting as a shortcut. Backspace deletes the last character,
+text instead of acting as a shortcut. Left and Right move the text cursor;
+typing inserts at the cursor, Backspace deletes the character before it and
+Delete the character after it,
 Shift+Enter starts a new line, and Escape discards the text. Enter, Down or a
 mouse click finishes it; that click draws no dot and follows no link. Finished text is rasterized into the ink
 layer, so it is clipped to the page and cleared together with pen strokes.
